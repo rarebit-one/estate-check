@@ -71,7 +71,7 @@ required, once it comes up clean.
 | `mcp.unpinned` | error | an MCP server run from an unpinned or `@latest` package |
 | `hooks.drift` | warn | a committed hook copy that differs from `--hooks-dir` (off unless given) |
 | `hooks.dangling` | error | a workspace hook symlink that resolves to nothing |
-| `portability.agents-md` | info | a `CLAUDE.md` with no `AGENTS.md` |
+| `portability.agents-md` | info | a `CLAUDE.md` with no `AGENTS.md`, an `AGENTS.md` with no `CLAUDE.md`, or a `CLAUDE.md` that never imports `AGENTS.md` (see below) |
 | `skills.model-pin` | info | a `SKILL.md` pinning a vendor model in frontmatter |
 | `sync.drift` | error | a file `estate-sync` renders differs from its canonical source |
 | `sync.vendored` | error | a vendored estate hook or `[[file]]` is missing, hand-edited, not executable, or absent from the lock |
@@ -84,6 +84,44 @@ and need Python 3.11+ for `tomllib`.
 Budgets are line counts, and tokens are estimated as characters ÷ 4. Short,
 router-style instruction files are followed more reliably than long ones.
 Procedures belong in skills, and rules belong in hooks or CI.
+
+## One set of instructions for every agent
+
+Most coding agents read `AGENTS.md`. Claude Code reads `CLAUDE.md` (or
+`.claude/CLAUDE.md`) instead, and pulls other files in only through `@path`
+imports. A repo that keeps the two files separate ends up with two sets of rules
+that drift apart, and a repo with only one of them leaves some agents with no
+instructions.
+
+`portability.agents-md` reports each of these as `info`. It never fails a run,
+and it does not change how the budgets are counted.
+
+- a `CLAUDE.md` and no `AGENTS.md`;
+- an `AGENTS.md` and no `CLAUDE.md`;
+- an `AGENTS.md` and a `CLAUDE.md` that never reaches it. An import counts when
+  it is an `@path` outside code blocks and inline code, directly or through
+  other imports. It resolves relative to the file that contains it, so
+  `.claude/CLAUDE.md` needs `@../AGENTS.md`. A `CLAUDE.md` that is a symlink to
+  `AGENTS.md` is the same file and passes.
+
+To move a repo to the shared layout:
+
+1. Put the rules every agent should follow in `AGENTS.md`: what the repo is, how
+   to build and test it, and its invariants. If the repo has only a `CLAUDE.md`,
+   rename it.
+2. Make `CLAUDE.md` a thin entry point that imports it:
+
+   ```md
+   @AGENTS.md
+   ```
+
+3. Put anything only one vendor understands (Claude Code skills, hooks and
+   permission notes, for example) below the import in `CLAUDE.md`, or in that
+   vendor's own config directory, never in `AGENTS.md`. If there is nothing
+   vendor-only, the one import line is the whole file.
+4. Re-run `estate-check`. The finding goes away. With a bare `@AGENTS.md` line,
+   `budget.loaded` now counts `AGENTS.md` too, because Claude Code loads it on
+   every session.
 
 ## estate-sync: render per-vendor files
 
