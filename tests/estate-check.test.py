@@ -201,6 +201,31 @@ class EstateCheck(unittest.TestCase):
         same = repo({**CLEAN, ".claude/hooks/guard.sh": "#!/bin/sh\nexit 0\n"})
         self.assertNotIn(("hooks.drift", "warn"), rules(same, hooks_dir=canon))
 
+    def hooked(self, target, skills_link=False):
+        d = repo({**CLEAN, ".agents/skills/ship/SKILL.md": "x\n"})
+        (d / ".claude/hooks").mkdir(parents=True)
+        (d / ".claude/hooks/guard.sh").symlink_to(target)
+        if skills_link:
+            (d / ".claude/skills").symlink_to("../.agents/skills")
+        subprocess.run(["git", "-C", str(d), "add", "-A"], check=True)
+        return d
+
+    def test_hooks_dangling_follows_workspace_mode_not_dir_links(self):
+        # The rule is gated on workspace mode (or an explicit links=); a tracked
+        # directory symlink such as .claude/skills must not switch it on or off.
+        for skills_link in (False, True):
+            with self.subTest(skills_link=skills_link):
+                d = self.hooked("../../gone/guard.sh", skills_link)
+                self.assertIn(("hooks.dangling", "error"), rules(d, workspace=True))
+                self.assertNotIn(("hooks.dangling", "error"), rules(d))
+                self.assertIn(("hooks.dangling", "error"), rules(d, links=True))
+                self.assertNotIn(("hooks.dangling", "error"), rules(d, workspace=True, links=False))
+
+    def test_resolving_hook_symlink_is_not_dangling(self):
+        d = self.hooked("../../bin/test", skills_link=True)
+        self.assertNotIn("hooks.dangling", {r for r, _ in rules(d, workspace=True)})
+        self.assertNotIn("hooks.dangling", {r for r, _ in rules(d, links=True)})
+
 
 def cli(d, *args, env=None):
     return subprocess.run([sys.executable, str(HERE.parent / "estate-check.py"), *args, str(d)],
