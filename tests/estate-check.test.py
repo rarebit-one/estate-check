@@ -117,6 +117,15 @@ class EstateCheck(unittest.TestCase):
         too_deep = {**chain, "CLAUDE.md": "@a.md\n", "next.md": "@more.md\n", "more.md": "@AGENTS.md\n"}
         self.assertEqual([f for f, _ in self.portability(repo(too_deep))], ["CLAUDE.md"])
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_unreadable_import_does_not_abort(self):
+        d = repo({**CLEAN, "CLAUDE.md": "@private.md\n@AGENTS.md\n", "private.md": "x\n"})
+        (d / "private.md").chmod(0)
+        try:
+            self.assertEqual(self.portability(d), [])
+        finally:
+            (d / "private.md").chmod(0o644)
+
     def test_claude_md_symlinked_to_agents_md(self):
         d = repo({"AGENTS.md": "# repo\n"})
         (d / "CLAUDE.md").symlink_to("AGENTS.md")

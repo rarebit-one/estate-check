@@ -136,7 +136,10 @@ def loads_file(root, entries, target):
         if real in seen or depth >= MAX_IMPORT_DEPTH or not p.is_file():
             continue
         seen.add(real)
-        text = p.read_text(errors="replace")
+        try:
+            text = p.read_text(errors="replace")
+        except OSError:
+            continue  # unreadable: it imports nothing we can see
         todo.extend((p.parent / imp, depth + 1) for imp in imports(text) if not imp.startswith("~"))
     return False
 
