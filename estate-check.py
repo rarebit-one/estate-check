@@ -31,7 +31,8 @@ Exit 1 when any `error` finding exists (unless --report). Rules, by id:
   sync.skills          .claude/skills is not the link to .agents/skills
   sync.spec            .agents/estate.lock or .agents/hooks.toml is invalid
                        (sync.* rules run only in repos that have .agents/estate.lock)
-  portability.agents-md  CLAUDE.md without AGENTS.md (info)
+  portability.agents-md  CLAUDE.md without AGENTS.md, AGENTS.md without CLAUDE.md, or a
+                       CLAUDE.md that never imports AGENTS.md (info)
   skills.model-pin     a SKILL.md pins a vendor model in frontmatter (info)
 
 Budgets follow the claude-md-shape convention: a repo instruction file ≤120 lines
@@ -39,6 +40,7 @@ Budgets follow the claude-md-shape convention: a repo instruction file ≤120 li
 ≤3k tokens (warn) / ≤6k (error). Tokens are estimated as characters / 4.
 """
 import argparse, json, os, re, subprocess, sys
+from collections import deque
 from pathlib import Path
 
 INSTRUCTION_NAMES = {"CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", "GEMINI.md", ".windsurfrules", ".cursorrules"}
@@ -91,6 +93,55 @@ def read(root, rel):
 def is_instruction(rel):
     name = rel.rsplit("/", 1)[-1]
     return name in INSTRUCTION_NAMES or (rel.startswith(".claude/rules/") and rel.endswith(".md"))
+
+
+CLAUDE_ENTRIES = ("CLAUDE.md", ".claude/CLAUDE.md")  # the project files Claude Code always loads
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+IMPORT = re.compile(r"(?:^|\s)@(\S+)")
+MAX_IMPORT_DEPTH = 5  # Claude Code follows imports at most this many hops deep
+
+
+def imports(text):
+    """The @path imports in a Claude instruction file. Code blocks and inline code
+    are examples, not imports, so they are skipped."""
+    fence = None
+    for ln in text.splitlines():
+        m = FENCE.match(ln)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not ln[m.end():].strip():
+                fence = None
+            continue
+        if m:
+            fence = m.group(1)
+            continue
+        yield from IMPORT.findall(re.sub(r"(`+).+?\1", " ", ln))
+
+
+def loads_file(root, entries, target):
+    """Whether Claude Code reaches `target` from the entry files: the entry is the
+    same file (a symlink or hard link), or imports it, directly or through other
+    imports. Each import resolves relative to the file that contains it. Breadth-
+    first, so a file is first seen at its shallowest depth and the depth cap never
+    hides a short route behind a long one."""
+    todo, seen = deque((root / rel, 0) for rel in entries), set()
+    while todo:
+        p, depth = todo.popleft()
+        try:
+            if p.samefile(target):
+                return True
+            real = p.resolve()
+            real.relative_to(root)  # never follow an import out of the repo
+        except (OSError, ValueError):
+            continue
+        if real in seen or depth >= MAX_IMPORT_DEPTH or not p.is_file():
+            continue
+        seen.add(real)
+        try:
+            text = p.read_text(errors="replace")
+        except OSError:
+            continue  # unreadable: it imports nothing we can see
+        todo.extend((p.parent / imp, depth + 1) for imp in imports(text) if not imp.startswith("~"))
+    return False
 
 
 def check(root, workspace=False, links=None, hooks_dir=None):
@@ -154,6 +205,16 @@ def check(root, workspace=False, links=None, hooks_dir=None):
 
     if "CLAUDE.md" in fileset and "AGENTS.md" not in fileset:
         out.append(finding("portability.agents-md", "info", "CLAUDE.md", None, "no AGENTS.md: other vendors' agents see no instructions"))
+    agents = root / "AGENTS.md"
+    claude = [rel for rel in CLAUDE_ENTRIES if rel in fileset]
+    if "AGENTS.md" in fileset and agents.exists():
+        if not claude:
+            out.append(finding("portability.agents-md", "info", "AGENTS.md", None,
+                               "no CLAUDE.md: Claude Code does not read AGENTS.md; add a CLAUDE.md that imports it with `@AGENTS.md`"))
+        elif not loads_file(root, claude, agents):
+            imp = "@../AGENTS.md" if claude[0].startswith(".claude/") else "@AGENTS.md"
+            out.append(finding("portability.agents-md", "info", claude[0], None,
+                               f"does not import AGENTS.md, so Claude Code never sees it: add a line `{imp}` and keep shared rules there"))
 
     # --- per-file text rules -------------------------------------------------
     for rel in files:

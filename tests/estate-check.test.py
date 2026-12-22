@@ -87,6 +87,74 @@ class EstateCheck(unittest.TestCase):
         d = repo({"CLAUDE.md": "# x\n"})
         self.assertIn(("portability.agents-md", "info"), rules(d))
 
+    def portability(self, d):
+        return [(f["file"], f["message"]) for f in ec.check(d) if f["rule"] == "portability.agents-md"]
+
+    def test_claude_md_that_never_imports_agents_md(self):
+        for body in ("# repo\nSee AGENTS.md.\n",
+                     "Example:\n```md\n@AGENTS.md\n```\n",        # a fenced example is not an import
+                     "~~~\n@./AGENTS.md\n~~~\n",
+                     "Write `@AGENTS.md` at the top.\n",          # nor is inline code
+                     "@MISSING.md\n"):
+            found = self.portability(repo({**CLEAN, "CLAUDE.md": body}))
+            self.assertEqual([f for f, _ in found], ["CLAUDE.md"], body)
+            self.assertIn("`@AGENTS.md`", found[0][1])
+
+    def test_claude_md_imports_agents_md(self):
+        for body in ("@AGENTS.md\n", "@./AGENTS.md\n", "# repo\nShared rules: @AGENTS.md\n",
+                     "```sh\nmake\n```\n@AGENTS.md\n",
+                     "@docs/claude.md\n"):                         # reached through a nested import
+            d = repo({**CLEAN, "CLAUDE.md": body, "docs/claude.md": "@../AGENTS.md\n"})
+            self.assertEqual(self.portability(d), [], body)
+
+    def test_import_depth_cap_takes_the_shortest_route(self):
+        # shared.md is 1 hop away directly and 4 hops away via a.md; only the
+        # short route stays within the 5-hop cap on the way to AGENTS.md.
+        chain = {"a.md": "@b.md\n", "b.md": "@c.md\n", "c.md": "@shared.md\n",
+                 "shared.md": "@next.md\n", "next.md": "@AGENTS.md\n", "AGENTS.md": "# repo\n"}
+        for order in ("@shared.md\n@a.md\n", "@a.md\n@shared.md\n"):
+            self.assertEqual(self.portability(repo({**chain, "CLAUDE.md": order})), [], order)
+        too_deep = {**chain, "CLAUDE.md": "@a.md\n", "next.md": "@more.md\n", "more.md": "@AGENTS.md\n"}
+        self.assertEqual([f for f, _ in self.portability(repo(too_deep))], ["CLAUDE.md"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_unreadable_import_does_not_abort(self):
+        d = repo({**CLEAN, "CLAUDE.md": "@private.md\n@AGENTS.md\n", "private.md": "x\n"})
+        (d / "private.md").chmod(0)
+        try:
+            self.assertEqual(self.portability(d), [])
+        finally:
+            (d / "private.md").chmod(0o644)
+
+    def test_claude_md_symlinked_to_agents_md(self):
+        d = repo({"AGENTS.md": "# repo\n"})
+        (d / "CLAUDE.md").symlink_to("AGENTS.md")
+        subprocess.run(["git", "-C", str(d), "add", "-A"], check=True)
+        self.assertEqual(self.portability(d), [])
+        r = repo({"CLAUDE.md": "# repo\n"})
+        (r / "AGENTS.md").symlink_to("CLAUDE.md")
+        subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+        self.assertEqual(self.portability(r), [])
+
+    def test_agents_md_without_claude_md(self):
+        found = self.portability(repo({"AGENTS.md": "# repo\n"}))
+        self.assertEqual([f for f, _ in found], ["AGENTS.md"])
+        self.assertIn("Claude Code does not read AGENTS.md", found[0][1])
+
+    def test_dot_claude_claude_md_imports_relative_to_itself(self):
+        base = {"AGENTS.md": "# repo\n"}
+        self.assertEqual(self.portability(repo({**base, ".claude/CLAUDE.md": "@../AGENTS.md\n"})), [])
+        found = self.portability(repo({**base, ".claude/CLAUDE.md": "@AGENTS.md\n"}))  # that is .claude/AGENTS.md
+        self.assertEqual(found, [(".claude/CLAUDE.md", found[0][1])])
+        self.assertIn("`@../AGENTS.md`", found[0][1])
+
+    def test_portability_is_advisory_and_budget_unchanged(self):
+        body = "# repo\n" + "x" * 2000 + "\n"
+        d = repo({"AGENTS.md": body * 8, "CLAUDE.md": "# independent\n"})
+        self.assertEqual({s for r, s in rules(d) if r == "portability.agents-md"}, {"info"})
+        self.assertNotIn("budget.loaded", {r for r, _ in rules(d)})  # AGENTS.md is not loaded, so not counted
+        self.assertEqual(cli(d).returncode, 0)
+
     def test_dir_symlink_aliases_paths(self):
         d = repo({**CLEAN, ".agents/skills/ship/SKILL.md":
                   "---\nname: ship\n---\nSee `.claude/skills/ship/SKILL.md` and `.claude/skills/gone/SKILL.md`.\n"})
