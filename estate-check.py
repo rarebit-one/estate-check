@@ -40,6 +40,7 @@ Budgets follow the claude-md-shape convention: a repo instruction file ≤120 li
 ≤3k tokens (warn) / ≤6k (error). Tokens are estimated as characters / 4.
 """
 import argparse, json, os, re, subprocess, sys
+from collections import deque
 from pathlib import Path
 
 INSTRUCTION_NAMES = {"CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", "GEMINI.md", ".windsurfrules", ".cursorrules"}
@@ -119,10 +120,12 @@ def imports(text):
 def loads_file(root, entries, target):
     """Whether Claude Code reaches `target` from the entry files: the entry is the
     same file (a symlink or hard link), or imports it, directly or through other
-    imports. Each import resolves relative to the file that contains it."""
-    todo, seen = [(root / rel, 0) for rel in entries], set()
+    imports. Each import resolves relative to the file that contains it. Breadth-
+    first, so a file is first seen at its shallowest depth and the depth cap never
+    hides a short route behind a long one."""
+    todo, seen = deque((root / rel, 0) for rel in entries), set()
     while todo:
-        p, depth = todo.pop()
+        p, depth = todo.popleft()
         try:
             if p.samefile(target):
                 return True
@@ -134,7 +137,7 @@ def loads_file(root, entries, target):
             continue
         seen.add(real)
         text = p.read_text(errors="replace")
-        todo += [(p.parent / imp, depth + 1) for imp in imports(text) if not imp.startswith("~")]
+        todo.extend((p.parent / imp, depth + 1) for imp in imports(text) if not imp.startswith("~"))
     return False
 
 

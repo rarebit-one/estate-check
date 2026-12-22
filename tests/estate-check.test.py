@@ -107,6 +107,16 @@ class EstateCheck(unittest.TestCase):
             d = repo({**CLEAN, "CLAUDE.md": body, "docs/claude.md": "@../AGENTS.md\n"})
             self.assertEqual(self.portability(d), [], body)
 
+    def test_import_depth_cap_takes_the_shortest_route(self):
+        # shared.md is 1 hop away directly and 4 hops away via a.md; only the
+        # short route stays within the 5-hop cap on the way to AGENTS.md.
+        chain = {"a.md": "@b.md\n", "b.md": "@c.md\n", "c.md": "@shared.md\n",
+                 "shared.md": "@next.md\n", "next.md": "@AGENTS.md\n", "AGENTS.md": "# repo\n"}
+        for order in ("@shared.md\n@a.md\n", "@a.md\n@shared.md\n"):
+            self.assertEqual(self.portability(repo({**chain, "CLAUDE.md": order})), [], order)
+        too_deep = {**chain, "CLAUDE.md": "@a.md\n", "next.md": "@more.md\n", "more.md": "@AGENTS.md\n"}
+        self.assertEqual([f for f, _ in self.portability(repo(too_deep))], ["CLAUDE.md"])
+
     def test_claude_md_symlinked_to_agents_md(self):
         d = repo({"AGENTS.md": "# repo\n"})
         (d / "CLAUDE.md").symlink_to("AGENTS.md")
