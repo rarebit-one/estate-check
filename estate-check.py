@@ -156,7 +156,7 @@ def check(root, workspace=False, links=None, hooks_dir=None):
     # ../.agents/skills) makes every file under its target reachable at the link
     # path too, transitively through nested links. Only path lookups see these
     # aliases; no file is linted twice.
-    links = []
+    dir_links = []
     for rel in files:
         p = root / rel
         if not (p.is_symlink() and p.is_dir()):
@@ -165,15 +165,15 @@ def check(root, workspace=False, links=None, hooks_dir=None):
             target = p.resolve().relative_to(root).as_posix()
         except ValueError:
             continue  # points outside the repo
-        links.append((rel, "" if target == "." else target + "/"))
+        dir_links.append((rel, "" if target == "." else target + "/"))
     for _ in range(4):  # bounded: a link to an ancestor would otherwise nest forever
-        new = {rel + "/" + f[len(t):] for rel, t in links for f in fileset if f.startswith(t) and f != rel} - fileset
+        new = {rel + "/" + f[len(t):] for rel, t in dir_links for f in fileset if f.startswith(t) and f != rel} - fileset
         if not new:
             break
         fileset |= new
         for alias in new:
             dirs.update("/".join(alias.split("/")[:k]) for k in range(1, alias.count("/") + 1))
-    dirs.update(rel for rel, _ in links)
+    dirs.update(rel for rel, _ in dir_links)
     out = []
 
     # --- budgets -------------------------------------------------------------
